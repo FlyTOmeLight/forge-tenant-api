@@ -11,6 +11,61 @@ import (
 	"time"
 )
 
+type wrappedRoundTripper struct{ http.RoundTripper }
+
+func TestSDKClientsWithNonStandardDefaultTransport(t *testing.T) {
+	defaultTransport := http.DefaultTransport
+	key := strings.Repeat("s", 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("request missing service credential")
+		}
+		switch r.URL.Path {
+		case "/internal/v1/identity/resolve":
+			_, _ = w.Write([]byte(`{"id":"user"}`))
+		case "/internal/v1/service/self":
+			_, _ = w.Write([]byte(`{"service":"compute-control-plane"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name      string
+		transport http.RoundTripper
+	}{
+		{name: "wrapped transport", transport: wrappedRoundTripper{RoundTripper: defaultTransport}},
+		{name: "typed nil transport", transport: (*http.Transport)(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			http.DefaultTransport = tc.transport
+			t.Cleanup(func() { http.DefaultTransport = defaultTransport })
+
+			client := newTestClient(t, server.URL)
+			principal, err := client.ResolveIdentity(
+				t.Context(),
+				&ResolveIdentityRequest{Type: IdentityProofAPIKey, APIKey: "user-key"},
+			)
+			if err != nil || principal == nil || principal.ID != "user" {
+				t.Fatalf("resolve identity = %+v, %v", principal, err)
+			}
+			authenticator, err := NewServiceAuthenticator(ServiceAuthenticatorConfig{Endpoint: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer authenticator.Close()
+			if service, err := authenticator.Authenticate(
+				t.Context(),
+				key,
+			); err != nil ||
+				service != "compute-control-plane" {
+				t.Fatalf("authenticate = %q, %v", service, err)
+			}
+		})
+	}
+}
+
 func TestServiceAuthenticatorUsesCallerCredential(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string

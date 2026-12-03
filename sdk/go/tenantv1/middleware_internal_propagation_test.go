@@ -10,7 +10,6 @@ import (
 
 	"github.com/FlyTOmeLight/server-go/constants"
 	core "github.com/FlyTOmeLight/server-go/pkg"
-	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -18,14 +17,13 @@ const (
 	propagationPersonToken  = "ordinary-person-token-000001"
 )
 
-func newPropagationEngine(t *testing.T, config ServiceAuthConfig) *gin.Engine {
+func newPropagationEngine(t *testing.T, config ServiceAuthConfig) *core.Engine {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	handler, err := MiddlewareInternalPropagation(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := gin.New()
+	engine := core.NewEngine()
 	engine.Use(handler)
 	engine.GET("/check", func(c *core.Context) {
 		c.JSON(http.StatusOK, map[string]string{
@@ -46,9 +44,15 @@ func propagationRequest(token, tenant, user, project string) *http.Request {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	req.Header.Set(constants.HeaderImpersonateTenantID, tenant)
-	req.Header.Set(constants.HeaderImpersonateUserID, user)
-	req.Header.Set(constants.HeaderImpersonateProjectID, project)
+	if tenant != "" {
+		req.Header.Set(constants.HeaderImpersonateTenantID, tenant)
+	}
+	if user != "" {
+		req.Header.Set(constants.HeaderImpersonateUserID, user)
+	}
+	if project != "" {
+		req.Header.Set(constants.HeaderImpersonateProjectID, project)
+	}
 	return req
 }
 
@@ -58,7 +62,7 @@ func TestMiddlewareInternalPropagation(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name                       string
-		authorize                  bool
+		authorize, duplicateAuth   bool
 		token, tenant, user, proj  string
 		status                     int
 		tenantID, userID, authMode string
@@ -73,8 +77,13 @@ func TestMiddlewareInternalPropagation(t *testing.T) {
 			userID: "agentic-kit-api",
 		},
 		{name: "missing service key", tenant: "t", user: "u", status: http.StatusUnauthorized},
+		{
+			name: "multiple authorization headers", token: propagationServiceToken, duplicateAuth: true,
+			tenant: "tenant-1", user: "alice", status: http.StatusUnauthorized,
+		},
 		{name: "unknown service key", token: "unknown-caller-token-0000001", tenant: "t", user: "u", status: http.StatusUnauthorized},
 		{name: "partial identity", token: propagationServiceToken, tenant: "tenant-1", status: http.StatusForbidden},
+		{name: "project without identity", token: propagationServiceToken, proj: "project-1", status: http.StatusForbidden},
 		{
 			name: "caller not allowed to forward", authorize: true, token: propagationServiceToken,
 			tenant: "tenant-1", user: "alice", status: http.StatusForbidden,
@@ -102,7 +111,11 @@ func TestMiddlewareInternalPropagation(t *testing.T) {
 			}
 			engine := newPropagationEngine(t, config)
 			writer := httptest.NewRecorder()
-			engine.ServeHTTP(writer, propagationRequest(tc.token, tc.tenant, tc.user, tc.proj))
+			request := propagationRequest(tc.token, tc.tenant, tc.user, tc.proj)
+			if tc.duplicateAuth {
+				request.Header.Add("Authorization", "Bearer "+propagationPersonToken)
+			}
+			engine.ServeHTTP(writer, request)
 			if writer.Code != tc.status {
 				t.Fatalf("status = %d, want %d: %s", writer.Code, tc.status, writer.Body)
 			}

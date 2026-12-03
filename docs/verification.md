@@ -1,3 +1,19 @@
+## 2026-12-03：server-go v0.19.2 与 PostgreSQL 就绪探针
+
+- 使用 `GOPROXY=direct,https://proxy.golang.org,off CGO_ENABLED=1 GOWORK=off go get github.com/FlyTOmeLight/server-go@v0.19.2` 升级发布依赖，再以 `CGO_ENABLED=1 GOWORK=off go mod tidy` 整理模块。全仓 Go 源码及测试零直接 Gin 导入，`go.mod` 中 Gin 为间接依赖，server-go 无本地替换。升级命令报告现有间接依赖 `mimetype v1.4.15` 已被上游撤回，本轮版本未变。
+- 使用隔离的 Docker `postgres:17-alpine`，`SHOW server_version` 返回 `17.11`。数据库只映射到随机的本机回环端口。下列 Go 命令均使用 `CGO_ENABLED=1 GOWORK=off`，测试均设置指向临时数据库的 `TEST_DATABASE_URL`。
+
+| 命令 | 实测结果 |
+| --- | --- |
+| `go test -race -count=1 ./...` | 全仓通过 |
+| `go test -v -race -count=1 ./service -run 'TestNewAPIHTTPHost\|TestBuild\|TestReadyz\|TestRouter'` | 3 个用例通过，无跳过。覆盖独立入口注册、借用库关闭后 503、停机摘流时 503、宿主启动前 503 和旧路由 404 |
+| `go test -v -race -count=1 ./service` | 仅跳过 `TestArtifactInteropServer`，因为本轮未配置一次性 artifact-go 联调调用方。真实数据库用例全部执行通过 |
+| `go test -tags=nomsgpack -count=1 ./sdk/go/tenantv1 ./service ./internal/httpapi` | 三个包通过 |
+| `go vet ./...`、`go mod tidy -diff`、`go build ./...` | 退出码均为 0，输出为空 |
+| `go mod verify` | `all modules verified` |
+
+- `git diff charts/` 输出为空。与 `artifact-go` 打包的 `forge-tenant-0.11.0.tgz` 核对，模板及其余文件逐字节一致，`Chart.yaml` 的 YAML 值一致。临时 PostgreSQL 容器及匿名卷已清理，按容器名查询无结果。本轮未部署。
+
 ## 2026-10-18：可选范围鉴权中间件
 
 - SDK 增加标准 HTTP 与 server-go 的 `Authorization` 中间件。未提供 tenant/project 时保持 nil；提供范围必须校验有效成员和项目归属，项目路由显式配置 read/write/manage，缺少必要范围或权限时不执行 handler。用户身份只来自 Cookie/API key，忽略客户端自报用户头。

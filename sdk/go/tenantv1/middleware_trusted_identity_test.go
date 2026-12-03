@@ -10,13 +10,11 @@ import (
 
 	"github.com/FlyTOmeLight/server-go/constants"
 	core "github.com/FlyTOmeLight/server-go/pkg"
-	"github.com/gin-gonic/gin"
 )
 
 const gatewayToken = "trusted-gateway-token-000001"
 
 func TestMiddlewareTrustedIdentity(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	if _, err := MiddlewareTrustedIdentity(GatewayConfig{}); err == nil {
 		t.Fatal("empty gateway config accepted")
 	}
@@ -43,7 +41,7 @@ func TestMiddlewareTrustedIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			engine := gin.New()
+			engine := core.NewEngine()
 			if tc.prior {
 				engine.Use(func(c *core.Context) {
 					c.Set(constants.KeyUserID, "existing")
@@ -76,22 +74,22 @@ func TestMiddlewareTrustedIdentity(t *testing.T) {
 }
 
 func TestMiddlewareServiceAuth(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	if _, err := MiddlewareServiceAuth(ServiceAuthConfig{}); err == nil {
 		t.Fatal("empty service auth accepted")
 	}
 	for _, tc := range []struct {
-		name, token string
-		dynamic     bool
-		status      int
-		service     string
-		code        string
+		name, token            string
+		dynamic, duplicateAuth bool
+		status                 int
+		service                string
+		code                   string
 	}{
 		{name: "accepted", token: propagationServiceToken, status: http.StatusOK, service: "agentic-kit-api"},
 		{name: "resolved dynamically", token: propagationServiceToken, dynamic: true, status: http.StatusOK, service: "coding"},
 		{name: "rejected credential", token: propagationServiceToken, dynamic: true, status: http.StatusUnauthorized, code: "SERVICE_AUTH_REQUIRED"},
 		{name: "resolver unavailable", token: propagationServiceToken, dynamic: true, status: http.StatusServiceUnavailable, service: "unavailable", code: "IDENTITY_UNAVAILABLE"},
 		{name: "missing token", status: http.StatusUnauthorized, code: "SERVICE_AUTH_REQUIRED"},
+		{name: "multiple authorization headers", token: propagationServiceToken, duplicateAuth: true, status: http.StatusUnauthorized, code: "SERVICE_AUTH_REQUIRED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := ServiceAuthConfig{Authenticate: func(context.Context, string) (string, error) {
@@ -116,7 +114,7 @@ func TestMiddlewareServiceAuth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			engine := gin.New()
+			engine := core.NewEngine()
 			engine.Use(handler)
 			engine.GET("/", func(c *core.Context) {
 				if c.GetString(constants.KeyUserID) != tc.service {
@@ -127,6 +125,9 @@ func TestMiddlewareServiceAuth(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			if tc.duplicateAuth {
+				req.Header.Add("Authorization", "Bearer "+propagationPersonToken)
 			}
 			writer := httptest.NewRecorder()
 			engine.ServeHTTP(writer, req)

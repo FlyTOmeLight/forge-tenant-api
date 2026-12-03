@@ -32,9 +32,16 @@ func Identity(client *Client) func(http.Handler) http.Handler {
 }
 
 // RequestProof builds the identity proof carried by an incoming request. It
-// rejects a request that presents no credential or two of them. An empty
-// Bearer credential counts as presented, so it never falls back to the cookie.
+// rejects multiple Authorization values or a request that presents no
+// credential or two of them. An empty Bearer credential counts as presented,
+// so it never falls back to the cookie.
 func RequestProof(r *http.Request, sessionCookie string) (*ResolveIdentityRequest, error) {
+	if len(r.Header.Values("Authorization")) > 1 {
+		return nil, &Error{
+			Status: http.StatusUnauthorized, Code: "AUTH_REQUIRED",
+			Message: "multiple Authorization values",
+		}
+	}
 	session := ""
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
 		session = cookie.Value

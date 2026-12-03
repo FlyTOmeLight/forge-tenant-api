@@ -52,8 +52,7 @@ func run(ctx context.Context, mode, tenantID string) (result error) {
 		return err
 	}
 	if mode == "api" {
-		// app.Run v0.9.0 does not read [Log]. Pass the existing log configuration
-		// explicitly while leaving business config decoding and ownership to Run.
+		// Pass [Log] explicitly. app.Run uses its default logger when LogConfig is nil.
 		return app.Run(ctx, app.Options{
 			LogConfig: &logConfig, Setup: SetupHTTP,
 			InitTimeout: 60 * time.Second, CloseTimeout: 5 * time.Second,
