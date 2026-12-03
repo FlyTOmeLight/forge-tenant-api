@@ -224,11 +224,14 @@ func waitForPostgresReady(t *testing.T, address func() string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if response.StatusCode != http.StatusOK ||
+				if response.StatusCode == http.StatusServiceUnavailable {
+					requestErr = fmt.Errorf("readiness returned %d: %s", response.StatusCode, body)
+				} else if response.StatusCode != http.StatusOK ||
 					string(body) != `{"status":"ok","checks":{"postgres":"ok"}}` {
 					t.Fatalf("readiness returned %d: %s", response.StatusCode, body)
+				} else {
+					return
 				}
-				return
 			}
 		}
 		select {

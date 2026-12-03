@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/FlyTOmeLight/server-go/host"
 	core "github.com/FlyTOmeLight/server-go/pkg"
@@ -82,11 +83,13 @@ func (s *API) Stop(context.Context) error {
 
 // CheckPostgres checks the API's database for the host's readiness probe.
 func (s *API) CheckPostgres(ctx context.Context) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	connection, err := s.database.DB()
 	if err != nil {
 		return err
 	}
-	return connection.PingContext(ctx)
+	return connection.PingContext(pingCtx)
 }
 
 // NewAPI constructs the HTTP module using a borrowed database. Stop closes its
