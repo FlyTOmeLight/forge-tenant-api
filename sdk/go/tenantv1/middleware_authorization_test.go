@@ -10,11 +10,9 @@ import (
 
 	"github.com/FlyTOmeLight/server-go/constants"
 	core "github.com/FlyTOmeLight/server-go/pkg"
-	"github.com/gin-gonic/gin"
 )
 
 func TestMiddlewareAuthorizationPublishesScope(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name, route, path, action string
 		cookie, custom            bool
@@ -81,7 +79,7 @@ func TestMiddlewareAuthorizationPublishesScope(t *testing.T) {
 				Client: newGinTestClient(t, tenant.URL),
 				Action: AccessAction(tc.action),
 			}
-			engine := gin.New()
+			engine := core.NewEngine()
 			var extract core.HandlerFunc = func(c *core.Context) { c.Next() }
 			if tc.custom {
 				extract = func(c *core.Context) {
@@ -173,7 +171,6 @@ func TestMiddlewareAuthorizationPublishesScope(t *testing.T) {
 }
 
 func TestMiddlewareAuthorizationAbortsRejectedRequests(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name, route, path, action, response string
 		headerTenant, headerProject         string
@@ -216,7 +213,7 @@ func TestMiddlewareAuthorizationAbortsRejectedRequests(t *testing.T) {
 			if tc.nilClient {
 				config.Client = nil
 			}
-			engine := gin.New()
+			engine := core.NewEngine()
 			engine.GET(
 				tc.route,
 				MiddlewareAuthorization(config),
@@ -240,7 +237,6 @@ func TestMiddlewareAuthorizationAbortsRejectedRequests(t *testing.T) {
 }
 
 func TestMiddlewareIdentityPublishesSameUserOnGinAndContext(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	tenant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in ResolveIdentityRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -256,7 +252,7 @@ func TestMiddlewareIdentityPublishesSameUserOnGinAndContext(t *testing.T) {
 	client := newGinTestClient(t, tenant.URL)
 
 	handled := 0
-	engine := gin.New()
+	engine := core.NewEngine()
 	engine.GET("/resource", MiddlewareIdentity(client), func(c *core.Context) {
 		handled++
 		ginUser := c.GetString(constants.KeyUserID)

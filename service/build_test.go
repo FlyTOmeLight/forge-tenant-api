@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FlyTOmeLight/server-go/app"
 	"github.com/FlyTOmeLight/server-go/conf"
 	frameworkdb "github.com/FlyTOmeLight/server-go/db"
 	"github.com/FlyTOmeLight/server-go/host"
@@ -102,7 +103,10 @@ func TestNewAPIHTTPHostAndBorrowedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = api.Stop(context.Background()) })
-	manager, err := conf.NewManagerFromConfig(&conf.Config{AppName: "forge-test", AppCode: 101, RunMode: "release"})
+	manager, err := conf.NewManagerFromConfig(&conf.Config{
+		AppName: "forge-test", AppCode: 101, RunMode: "release",
+		HTTPServer: conf.HTTPServerConfig{Listen: "127.0.0.1:0", PreStopDelay: 50},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,22 +115,141 @@ func TestNewAPIHTTPHostAndBorrowedDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(log.Close)
+	t.Cleanup(func() {
+		if err := log.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	h, err := host.NewHTTPHost(manager, log, SetupHTTP, api)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.Close() })
-	response := httptest.NewRecorder()
-	h.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if response.Code != http.StatusOK || response.Body.String() != `{"status":"ok"}` {
-		t.Fatalf("readiness returned %d: %s", response.Code, response.Body.String())
-	}
+	h.RegisterHealthCheck("postgres", api.CheckPostgres)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	t.Cleanup(func() { stopReadinessServer(t, cancel, done) })
+	go func() {
+		done <- h.RunWithShutdownHook(ctx, 5*time.Second, func() error {
+			response := httptest.NewRecorder()
+			h.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			if response.Code != http.StatusServiceUnavailable || response.Body.String() != `{"status":"unavailable","checks":{}}` {
+				return fmt.Errorf("readiness during PreStopDelay returned %d: %s", response.Code, response.Body)
+			}
+			return nil
+		})
+	}()
+	waitForPostgresReady(t, h.Address)
 	if err := api.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	awaitTransportClosed(t, closed)
 	assertBorrowedDBOpen(t, f.a.DB)
+	connection, err := f.a.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	h.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Body.String() != `{"status":"unavailable","checks":{"postgres":"failed"}}` {
+		t.Fatalf("readiness with closed database returned %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestBuildRegistersPostgresReadiness(t *testing.T) {
+	f := setup(t)
+	discovery, _ := discoveryServer(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := fmt.Sprintf(`AppName = "forge-test"
+AppCode = 101
+RunMode = "release"
+[HTTPServer]
+Listen = %q
+[DB]
+DSN = %q
+[Tenant]
+PublicURL = "http://127.0.0.1:8383"
+EncryptionKey = %q
+[Casdoor]
+URL = %q
+ClientID = "test"
+Secret = "test"
+Organization = "test"
+Issuer = %q
+OIDCClientID = "test"
+OIDCClientSecret = "test"
+`, address, f.a.Config.DB.DSN, strings.Repeat("ab", 32), discovery.URL, discovery.URL)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	t.Cleanup(func() { stopReadinessServer(t, cancel, done) })
+	go func() { done <- app.Run(ctx, app.Options{ConfigPath: path, Setup: SetupHTTP}, Build) }()
+	waitForPostgresReady(t, func() string { return address })
+}
+
+func waitForPostgresReady(t *testing.T, address func() string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	var requestErr error
+	for {
+		if addr := address(); addr != "" {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/readyz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			requestErr = err
+			if err == nil {
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response.StatusCode != http.StatusOK ||
+					string(body) != `{"status":"ok","checks":{"postgres":"ok"}}` {
+					t.Fatalf("readiness returned %d: %s", response.StatusCode, body)
+				}
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("/readyz did not start: %v", requestErr)
+		case <-ticker.C:
+		}
+	}
+}
+
+func stopReadinessServer(t *testing.T, cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("HTTP server did not stop")
+	}
 }
 
 func TestNewAPIInitializationErrors(t *testing.T) {

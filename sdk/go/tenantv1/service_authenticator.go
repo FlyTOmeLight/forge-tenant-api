@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -42,17 +43,35 @@ func NewServiceAuthenticator(config ServiceAuthenticatorConfig) (*ServiceAuthent
 	if config.Timeout == 0 {
 		config.Timeout = defaultServiceAuthenticatorTimeout
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
 	return &ServiceAuthenticator{
 		endpoint: endpoint,
-		client: &http.Client{
-			Transport: transport,
-			Timeout:   config.Timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		client:   newServiceHTTPClient(config.Timeout),
 	}, nil
+}
+
+// newServiceHTTPClient keeps service credentials on the configured endpoint.
+func newServiceHTTPClient(timeout time.Duration) *http.Client {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if ok && transport != nil {
+		transport = transport.Clone()
+	} else {
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		}
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // Close releases idle connections owned by the authenticator.

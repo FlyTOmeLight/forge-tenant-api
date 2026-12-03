@@ -11,7 +11,7 @@ import (
 	"github.com/FlyTOmeLight/server-go/conf"
 	"github.com/FlyTOmeLight/server-go/host"
 	"github.com/FlyTOmeLight/server-go/logger"
-	"github.com/gin-gonic/gin"
+	core "github.com/FlyTOmeLight/server-go/pkg"
 
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/app/authentication"
 )
@@ -62,8 +62,26 @@ func apiHandler(t *testing.T, app *testApplication, extra ...host.Service) http.
 	if err != nil {
 		t.Fatal(err)
 	}
+	if app.DB != nil {
+		h.RegisterHealthCheck("postgres", application.CheckPostgres)
+	}
 	t.Cleanup(func() { _ = h.Close(); log.Close(); _ = manager.Close(context.Background()) })
 	return h.Handler()
+}
+
+func TestReadyzBeforeHostStarts(t *testing.T) {
+	handler := apiHandler(t, &testApplication{})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Body.String() != `{"status":"unavailable","checks":{}}` {
+		t.Fatalf("readiness before HTTPHost starts returned %d: %s", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz/postgres", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("removed readiness route returned %d: %s", response.Code, response.Body.String())
+	}
 }
 
 func TestFrameworkBindingAndServiceAuthentication(t *testing.T) {
@@ -108,9 +126,9 @@ func TestFrameworkBindingAndServiceAuthentication(t *testing.T) {
 
 type panicService struct{}
 
-func (*panicService) RegisterRoutes(group *gin.RouterGroup) error {
-	group.GET("/test/panic", func(c *gin.Context) { panic("test") })
-	group.GET("/test/committed", func(c *gin.Context) { c.JSON(200, Object{"ok": true}); panic("test") })
+func (*panicService) RegisterRoutes(group *core.RouterGroup) error {
+	group.GET("/test/panic", func(c *core.Context) { panic("test") })
+	group.GET("/test/committed", func(c *core.Context) { c.JSON(200, Object{"ok": true}); panic("test") })
 	return nil
 }
 

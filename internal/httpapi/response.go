@@ -14,14 +14,13 @@ import (
 	serrors "github.com/FlyTOmeLight/server-go/errors"
 	core "github.com/FlyTOmeLight/server-go/pkg"
 	"github.com/FlyTOmeLight/server-go/pkg/binder"
-	"github.com/gin-gonic/gin"
 
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/apperror"
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/identity"
 )
 
 // errorWriter maps framework failures to Forge's established wire contract.
-type errorWriter struct{ gin.ResponseWriter }
+type errorWriter struct{ core.ResponseWriter }
 
 func (w *errorWriter) Write(data []byte) (int, error) {
 	if w.Status() >= 400 && !w.Written() {

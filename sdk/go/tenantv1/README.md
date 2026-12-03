@@ -57,6 +57,8 @@ func canWrite(ctx context.Context, endpoint, serviceAPIKey, userID, tenantID, pr
 
 上游发送身份用 server-go `internalsdk`：打开 `EnableImpersonate`，`Wrap(client, inboundCtx)` 把当前 `KeyUserID`、`KeyTenantID`、`KeyProjectID` 写到 `x-impersonate-target-*`。
 
+内部服务鉴权通过后，透传身份必须同时提供租户和用户 ID，项目 ID 可选。仅带 `x-impersonate-target-project-id` 且缺少租户与用户身份的请求会返回 HTTP 403。
+
 ## 中间件一览与注册顺序
 
 同一路由只选一种身份来源。下面按注册顺序列出；靠前的先执行。
@@ -239,4 +241,4 @@ HTTP 失败返回 `*tenantv1.Error`，通过 `errors.As` 读取 `Status`、`Code
 
 身份须来自已验证会话或任务责任链。`CheckAccess` 的 `Allowed=false` 是一次成功查询得到的拒绝结果；接口不可达也应拒绝敏感操作。消费撤权事件时，调用方在成功处理后持久化最后一条事件 ID，SDK 不自动翻页、确认事件或停止执行器。
 
-SDK 随本仓库根模块交付，没有独立 go.mod。依赖 `github.com/FlyTOmeLight/server-go` v0.13.0 及以上（`MiddlewareInternalPropagation` 需要其中的 `auth.InternalPropagatedIdentity`）。
+SDK 随本仓库根模块交付，当前依赖 `github.com/FlyTOmeLight/server-go` v0.19.1。`MiddlewareInternalPropagation` 复用框架的 `auth.InternalPropagatedIdentity`。

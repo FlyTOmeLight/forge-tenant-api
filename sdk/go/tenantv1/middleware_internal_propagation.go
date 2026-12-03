@@ -26,15 +26,9 @@ type ServiceAuthConfig struct {
 }
 
 func (config ServiceAuthConfig) authenticate(c *core.Context) (string, error) {
-	if config.Authenticate == nil {
-		return "", &Error{
-			Status:  http.StatusUnauthorized,
-			Code:    "SERVICE_AUTH_REQUIRED",
-			Message: "missing service credential",
-		}
-	}
 	token, hasBearer := bearerCredential(c.GetHeader("Authorization"))
-	if !hasBearer || token == "" {
+	if config.Authenticate == nil || len(c.Request.Header.Values("Authorization")) > 1 || !hasBearer ||
+		token == "" {
 		return "", &Error{
 			Status:  http.StatusUnauthorized,
 			Code:    "SERVICE_AUTH_REQUIRED",
