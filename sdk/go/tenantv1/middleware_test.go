@@ -73,10 +73,19 @@ func TestIdentityMiddlewarePrincipal(t *testing.T) {
 func TestIdentityMiddlewareFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, session, authorization, tenantBody, wantCode, wantMessage string
+		secondAuthorization                                             string
 		tenantStatus, wantStatus                                        int
 		closeTenant, noTenantCall                                       bool
 	}{
 		{name: "missing credentials", wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "missing session cookie or bearer API key", noTenantCall: true},
+		{
+			name: "multiple authorization headers", authorization: "Bearer user-api-key", secondAuthorization: "Bearer other-key",
+			wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "multiple Authorization values", noTenantCall: true,
+		},
+		{
+			name: "multiple authorization headers with cookie", session: "cookie", authorization: "Bearer user-api-key", secondAuthorization: "Bearer other-key",
+			wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "multiple Authorization values", noTenantCall: true,
+		},
 		{
 			name: "ambiguous credentials", session: "cookie", authorization: "Bearer user-api-key",
 			wantStatus: http.StatusBadRequest, wantCode: "AMBIGUOUS_IDENTITY_PROOF",
@@ -160,6 +169,9 @@ func TestIdentityMiddlewareFailures(t *testing.T) {
 			}
 			if tc.authorization != "" {
 				request.Header.Set("Authorization", tc.authorization)
+			}
+			if tc.secondAuthorization != "" {
+				request.Header.Add("Authorization", tc.secondAuthorization)
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)

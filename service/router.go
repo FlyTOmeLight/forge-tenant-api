@@ -5,7 +5,6 @@ import (
 )
 
 func (s *API) RegisterRoutes(root *core.RouterGroup) error {
-	root.GET("/readyz", s.readiness)
 	cookie := root.Group("", s.session)
 	identity := root.Group("", s.identity)
 	internal := root.Group("/internal/v1", s.serviceAuth)

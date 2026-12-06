@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,10 @@ import (
 
 	frameworksdk "github.com/FlyTOmeLight/server-go/sdk"
 )
+
+// ListAccessEvents returns at most 200 events per page, each with fixed-size
+// fields, a tenant ID and an action name. Leave ample room for a full page.
+const maxTenantResponse = 1 << 20
 
 type Config struct {
 	Endpoint string
@@ -26,7 +31,11 @@ type Config struct {
 	Timeout time.Duration
 }
 
-type Client struct{ transport *frameworksdk.Client }
+type Client struct {
+	endpoint      string
+	serviceAPIKey string
+	transport     *http.Client
+}
 
 func New(config Config) (*Client, error) {
 	endpoint, err := normalizeEndpoint(config.Endpoint)
@@ -44,21 +53,11 @@ func New(config Config) (*Client, error) {
 	if config.Timeout == 0 {
 		config.Timeout = 15 * time.Second
 	}
-	transport, err := frameworksdk.NewClientWithConfig(
-		&frameworksdk.Config{
-			Endpoint: endpoint,
-			Credentials: &frameworksdk.Credentials{
-				AuthType: frameworksdk.AuthTypeAPIKey,
-				APIKey:   config.ServiceAPIKey,
-			},
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	transport.SetTimeout(config.Timeout)
-	transport.Client.Client().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{transport: transport}, nil
+	return &Client{
+		endpoint:      endpoint,
+		serviceAPIKey: config.ServiceAPIKey,
+		transport:     newServiceHTTPClient(config.Timeout),
+	}, nil
 }
 
 func normalizeEndpoint(raw string) (string, error) {
@@ -75,7 +74,12 @@ func normalizeEndpoint(raw string) (string, error) {
 }
 
 // Close releases the client's connections after its callers have finished.
-func (c *Client) Close() error { return c.transport.Close() }
+func (c *Client) Close() error {
+	if c != nil && c.transport != nil {
+		c.transport.CloseIdleConnections()
+	}
+	return nil
+}
 
 // allowedEndpointScheme accepts HTTPS to any host. Plain HTTP is accepted only
 // for a loopback host, so service API keys never travel in cleartext to a
@@ -103,17 +107,37 @@ func (e *Error) Error() string {
 }
 
 func (c *Client) call(ctx context.Context, method, path string, body, result any) error {
-	request := c.transport.R().SetContext(ctx).SetHeader("Accept", "application/json")
+	var payload io.Reader
 	if body != nil {
-		request.SetBody(body).SetContentType("application/json")
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		payload = bytes.NewReader(data)
 	}
-	response, err := request.Execute(method, path)
+	request, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, payload)
 	if err != nil {
 		return err
 	}
-	data := response.Bytes()
-	if response.StatusCode() != http.StatusOK {
-		return decodeErrorResponse(data, response.StatusCode(), response.Header())
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+c.serviceAPIKey)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.transport.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxTenantResponse+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxTenantResponse {
+		return fmt.Errorf("tenant API response exceeds %d bytes", maxTenantResponse)
+	}
+	if response.StatusCode != http.StatusOK {
+		return decodeErrorResponse(data, response.StatusCode, response.Header)
 	}
 	if err := json.Unmarshal(data, result); err != nil {
 		return fmt.Errorf("decode tenant API response: %w", err)

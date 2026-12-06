@@ -124,13 +124,13 @@ GitLab 需将授权端点指向上述 Forge 登录页，并启用 `autoSignInWit
 
 ## server-go HTTP 接入
 
-Controller 使用原生 Gin，公开写操作绑定明确的请求结构；未知字段或错误字段类型返回 400。业务 Service 的写方法独立执行权限检查、事务、持久化幂等和审计 / outbox。
+Controller 使用 server-go 的 HTTP 类型，公开写操作绑定明确的请求结构；未知字段或错误字段类型返回 400。业务 Service 的写方法独立执行权限检查、事务、持久化幂等和审计 / outbox。
 
 业务路径、Cookie / CSRF、幂等键、租户版本、响应字段和 `{error:{code,message}}` 错误格式保持现有契约。公开业务路由接受两种身份之一：`forge_session` Cookie 或用户 Bearer API key（`Authorization: Bearer ftk_...`）；同时提交两种返回 400，不静默回退。Cookie 写请求仍校验 Origin 与 `X-CSRF-Token`，API key 请求不做浏览器 CSRF 检查。内部接口要求 `Authorization: Bearer <服务 API key>`（由 `forge service-credential issue` 签发，每个服务一把）；只传裸 token、传用户 API key 或未知 key 都返回 401 `SERVICE_AUTH_REQUIRED`。JSON 参数通过框架严格绑定，拒绝连续文档和结构化请求中的未知字段；请求体上限仍为 64 KiB。写操作保留原始请求字节用于幂等摘要。
 
 框架为请求生成或传递 `Request-ID`，记录方法、路由、状态与耗时。Recovery 在响应提交前返回 JSON 错误；提交后停止处理，不追加第二段错误响应。租户 API 提供 `sdk/go/tenantv1` Go SDK，覆盖身份解析、作用域解析、工作区、项目解析、权限检查与撤权事件；撤权事件仍通过 JSON 游标轮询读取，没有 SSE。
 
-`GET /healthz` 为进程探针，`GET /readyz` 为 PostgreSQL 就绪检查；数据库不可用时后者返回 503。`GET /ping` 和 `GET /version` 由 server-go 提供。
+`GET /readyz` 是 Helm 使用的就绪探针。HTTPHost 就绪且 PostgreSQL 可用时返回 200，响应包含 `checks.postgres: "ok"`。数据库连接关闭时返回 503，响应包含 `checks.postgres: "failed"`。HTTPHost 启动前及停机摘流时返回 503，此时 `checks` 为空。`GET /healthz` 只检查宿主状态。`GET /ping` 和 `GET /version` 由 server-go 提供。
 
 ## Go SDK
 

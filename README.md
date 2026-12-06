@@ -1,10 +1,10 @@
 # Forge 租户 API
 
-基于 server-go v0.9.0 的独立 Go 后端，管理企业、统一账号、成员、项目授权和同步队列，并对接 Casdoor 与 GitLab CE。配套 Vue 控制台在 [forge-tenant-web](https://github.com/FlyTOmeLight/forge-tenant-web)。后端只提供 API 和认证回调，不编译或服务前端页面。
+基于 server-go v0.19.1 的独立 Go 后端，管理企业、统一账号、成员、项目授权和同步队列，并对接 Casdoor 与 GitLab CE。配套 Vue 控制台在 [forge-tenant-web](https://github.com/FlyTOmeLight/forge-tenant-web)。后端只提供 API 和认证回调，不编译或服务前端页面。
 
 ## 目录与 HTTP 层
 
-按 [Go 官方服务端模块布局](https://go.dev/doc/modules/layout#server-project) 与 [server-go v0.9.0 项目组织约定](https://github.com/FlyTOmeLight/server-go/blob/v0.9.0/docs/go-project-layout.md) 的职责划分组织。依赖从入口显式构造，事务和权限判断由租户业务层负责。
+按 Go 官方服务端模块布局与 server-go 项目组织约定划分职责。依赖从入口显式构造，事务和权限判断由租户业务层负责。 [Go 模块布局](https://go.dev/doc/modules/layout#server-project) · [server-go v0.19.1 项目组织约定](https://github.com/FlyTOmeLight/server-go/blob/v0.19.1/docs/go-project-layout.md)
 
 ```text
 cmd/server/               进程入口与 api / worker / migrate / bootstrap 命令
@@ -44,13 +44,13 @@ server-go 管理配置快照、HTTPHost 启动与排空、请求 ID、日志、R
 
 默认加载 `conf/server/config.toml`，可用 `SERVER_CONFIG_PATH` 指定配置文件。`[DB]` 配置数据库驱动、DSN 和连接池，`[Tenant]` 配置本服务的 `PublicURL`、出站 `CAFile` 和幂等响应加密密钥 `EncryptionKey`（环境变量 `TENANT_ENCRYPTION_KEY`，即原 `APP_KEY`，改名时须沿用原值）；顶层 `[Gitlab]` 集中配置 GitLab API / 浏览器地址、OIDC 客户端和管理凭据，`[Casdoor]` 集中配置身份服务、管理客户端、组织和 Forge OIDC 客户端。`[Bootstrap]` 仅供外部初始化使用，包含 `Certificate`、`Username`、`Email`、`GitLabTokenExpiresAt`，对应 `BOOTSTRAP_CERTIFICATE`、`BOOTSTRAP_USERNAME`、`BOOTSTRAP_EMAIL`、`GITLAB_TOKEN_EXPIRES_AT`。常驻服务不要求这些字段；数据库 bootstrap 命令继续读取 `BOOTSTRAP_USERNAME`。`[HTTPServer]` 配置监听地址与超时，`[Log]` 配置日志。GitLab API 调用使用官方 `client-go/v3`；Casdoor 管理调用复用官方 `casdoor-go-sdk` 的客户端 URL、用户和响应类型。Casdoor SDK v1.56.0 的用户方法不接收 context，HTTP 客户端为包级全局，因此传输保留实例适配，以支持请求取消及私有 CA。业务配置和日志在启动时读取，调整后重启对应进程；API 的框架配置由 `app.Run` 监听，HTTPHost 支持动态更新的项目按框架规则生效。API 收到退出信号后由 `app.Run` 协调 HTTPHost 排空请求，再停止服务、关闭外部 HTTP 空闲连接和数据库；Worker 取消并完成当前操作的结果持久化后释放资源。
 
-独立入口使用 `service.Run(ctx, mode)`，API 通过 `app.Run` 统一装配。框架 v0.9.0 不自动读取 `[Log]`，入口装配显式读取并传入 `Options.LogConfig`。Worker 只创建数据库和 GitLab 客户端；migrate 只连接数据库；bootstrap 只创建数据库和 Casdoor 客户端。现有 `/forge api|worker|migrate|bootstrap|gitlab-credential-status` 部署命令保持不变；服务 API key 由 `forge service-credential issue|list|revoke` 维护。
+独立入口使用 `service.Run(ctx, mode)`，API 通过 `app.Run` 统一装配。入口读取 `[Log]`，通过 `Options.LogConfig` 将日志配置传给 `app.Run`。Worker 只创建数据库和 GitLab 客户端；migrate 只连接数据库；bootstrap 只创建数据库和 Casdoor 客户端。现有 `/forge api|worker|migrate|bootstrap|gitlab-credential-status` 部署命令保持不变；服务 API key 由 `forge service-credential issue|list|revoke` 维护。
 
 同一镜像另提供 `/forge-init external-bootstrap` 和 `/forge-init wait-external [--directory DIR]`。外部初始化通过 `conf.Load` 加载同一主 TOML，复用 `[Casdoor].URL/Organization`、`[Gitlab].URL`、`[Tenant].PublicURL/CAFile`，只校验自身输入，不要求数据库、Storage 或待生成的 OAuth 凭据。`POD_NAMESPACE` 与 `HELM_RELEASE_NAME` 派生 `<namespace>-<release>-console`、`<namespace>-<release>-management`、`<namespace>-<release>-tenant` 和 `<release>-external-credentials`。管理员输入挂载到 `/bootstrap-admin`，稳定身份 seed 挂载到 `/identity-seed`；等待命令默认读取 `/external` 的原子 Secret 投影。两项操作的时间预算固定为 300 秒，初始化重跑保留既有凭据复用和失败恢复语义。
 
 组合应用导入公开 `service` 包，用 `service.Config{DB: db.Config{...}, Tenant: service.TenantConfig{...}, Gitlab: service.GitlabConfig{...}, Casdoor: service.CasdoorConfig{...}}`（`DB` 为 `server-go/db.Config`）构造配置，调用 `service.NewAPI(ctx, sharedDB, cfg)` 并交给宿主生命周期。配置沿用各 TOML 节的校验规则；`NewAPI` 初始化 OIDC，不执行数据库迁移或平台账号 bootstrap。宿主通过 `service.SetupHTTP` 安装 Forge 响应协议，并负责迁移及共享数据库关闭；不要调用独立 `Build` 重复创建数据库。`NewWorker` 的运行 context 由 `Start` 传入，`Stop` 完成后再关闭借用的数据库。
 
-`/healthz` 返回 HTTPHost 的进程就绪状态；`/readyz` 额外检查 PostgreSQL，Helm readinessProbe 使用后者。`/ping` 和 `/version` 由框架提供。
+Helm 的就绪探针使用 `/readyz`。HTTPHost 启动且 PostgreSQL 可用时返回 200。数据库不可用或 HTTPHost 开始停机摘流时返回 503。`PreStopDelay` 控制摘流后等待多久再排空连接。独立入口由 `Build` 注册检查。组合应用使用 `NewAPI` 借用数据库时，在启动前调用 `h.RegisterHealthCheck("postgres", api.CheckPostgres)`，使用 `app.Run` 装配的组合应用则在装配函数中调用 `runtime.RegisterHealthCheck("postgres", api.CheckPostgres)`。`/healthz`、`/ping` 和 `/version` 由框架提供。
 
 ## 构建与测试
 
@@ -67,7 +67,7 @@ Go 版本以 `go.mod` 为准。数据库测试在真实 PostgreSQL 中创建隔�
 
 ## 服务调用 SDK
 
-可信 Go 服务使用 [`sdk/go/tenantv1`](sdk/go/tenantv1/README.md) 调用身份解析、租户工作区、作用域解析、项目解析、项目权限和撤权事件接口；SDK 还提供把入站 Cookie 或用户 API key 解析成用户身份的 `net/http` 中间件与 server-go 适配。SDK 复用 server-go 的连接、超时和错误解码，提供有类型的请求 / 响应；服务端复用同一契约。调用方在装配阶段创建 Client，运行期间复用，退出时关闭。SDK 随根模块 v0.11.0 发布，使用 `go get github.com/FlyTOmeLight/forge-tenant-api/sdk/go/tenantv1@v0.11.0` 安装。
+可信 Go 服务使用 [`sdk/go/tenantv1`](sdk/go/tenantv1/README.md) 调用身份解析、租户工作区、作用域解析、项目解析、项目权限和撤权事件接口；SDK 还提供把入站 Cookie 或用户 API key 解析成用户身份的 `net/http` 中间件与 server-go 适配。SDK 使用 `net/http` 管理连接、超时和重定向，并复用 server-go 的错误解码。调用方在装配阶段创建 Client，运行期间复用，退出时关闭。SDK 随根模块 v0.11.0 发布，使用 `go get github.com/FlyTOmeLight/forge-tenant-api/sdk/go/tenantv1@v0.11.0` 安装。
 
 ## Kubernetes / Helm
 

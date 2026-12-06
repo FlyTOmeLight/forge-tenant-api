@@ -81,18 +81,15 @@ func (s *API) Stop(context.Context) error {
 	return nil
 }
 
-func (s *API) readiness(c *core.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+// CheckPostgres checks the API's database for the host's readiness probe.
+func (s *API) CheckPostgres(ctx context.Context) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	connection, err := s.database.DB()
-	if err == nil {
-		err = connection.PingContext(ctx)
-	}
 	if err != nil {
-		c.JSON(503, map[string]any{"status": "unavailable"})
-		return
+		return err
 	}
-	c.JSON(200, map[string]any{"status": "ok"})
+	return connection.PingContext(pingCtx)
 }
 
 // NewAPI constructs the HTTP module using a borrowed database. Stop closes its
