@@ -232,6 +232,23 @@ func TestMiddlewareAuthorizationAbortsRejectedRequests(t *testing.T) {
 			if response.Code != tc.wantStatus || strings.Contains(response.Body.String(), "secret") {
 				t.Errorf("status=%d body=%s", response.Code, response.Body.String())
 			}
+			var flat struct {
+				Code       string `json:"code"`
+				Message    string `json:"message"`
+				StatusCode int    `json:"statusCode"`
+			}
+			if err := json.Unmarshal(
+				response.Body.Bytes(),
+				&flat,
+			); err != nil || flat.Code == "" ||
+				flat.StatusCode != tc.wantStatus {
+				t.Errorf(
+					"expected flat apierr JSON, got status=%d body=%s err=%v",
+					response.Code,
+					response.Body.String(),
+					err,
+				)
+			}
 		})
 	}
 }

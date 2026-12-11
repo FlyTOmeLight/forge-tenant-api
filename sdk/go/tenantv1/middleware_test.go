@@ -197,23 +197,21 @@ func assertIdentityError(
 		t.Errorf("unexpected status: %d", response.Code)
 	}
 	var body struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Error.Code != wantCode {
-		t.Errorf("unexpected error code: %s", body.Error.Code)
+	if body.Code != wantCode {
+		t.Errorf("unexpected error code: %s", body.Code)
 	}
-	if wantMessage != "" && body.Error.Message != wantMessage {
-		t.Errorf("unexpected error message: %q", body.Error.Message)
+	if wantMessage != "" && body.Message != wantMessage {
+		t.Errorf("unexpected error message: %q", body.Message)
 	}
 	if wantCode == "IDENTITY_UNAVAILABLE" {
-		if strings.Contains(body.Error.Message, "tenant API:") || strings.Contains(body.Error.Message, "boom") {
-			t.Errorf("leaked internal error in message: %q", body.Error.Message)
+		if strings.Contains(body.Message, "tenant API:") || strings.Contains(body.Message, "boom") {
+			t.Errorf("leaked internal error in message: %q", body.Message)
 		}
 	}
 }

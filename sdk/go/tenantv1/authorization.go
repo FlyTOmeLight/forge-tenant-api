@@ -2,7 +2,6 @@ package tenantv1
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -221,16 +220,18 @@ func mergeScope(scope Scope, r *http.Request) (Scope, error) {
 	return scope, nil
 }
 
-func writeAuthorizationError(w http.ResponseWriter, err error) {
+func authorizationFailure(err error) (int, string, string) {
 	var detail *Error
 	if errors.As(err, &detail) &&
 		((detail.Status == http.StatusNotFound && detail.Code == "SCOPE_NOT_FOUND") ||
 			(detail.Status == http.StatusUnprocessableEntity && detail.Code == "INVALID_SCOPE")) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(detail.Status)
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"error": map[string]any{"code": detail.Code, "message": detail.Message}})
-		return
+		return detail.Status, detail.Code, detail.Message
 	}
-	WriteIdentityError(w, err)
+	status, code := IdentityFailure(err)
+	return status, code, IdentityErrorMessage(err)
+}
+
+func writeAuthorizationError(w http.ResponseWriter, err error) {
+	status, code, message := authorizationFailure(err)
+	writeFlatError(w, status, code, message)
 }
