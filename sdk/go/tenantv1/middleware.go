@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/FlyTOmeLight/server-go/apierr"
 )
 
 // DefaultSessionCookie is the browser session cookie forge-tenant issues.
@@ -32,9 +34,16 @@ func Identity(client *Client) func(http.Handler) http.Handler {
 }
 
 // RequestProof builds the identity proof carried by an incoming request. It
-// rejects a request that presents no credential or two of them. An empty
-// Bearer credential counts as presented, so it never falls back to the cookie.
+// rejects multiple Authorization values or a request that presents no
+// credential or two of them. An empty Bearer credential counts as presented,
+// so it never falls back to the cookie.
 func RequestProof(r *http.Request, sessionCookie string) (*ResolveIdentityRequest, error) {
+	if len(r.Header.Values("Authorization")) > 1 {
+		return nil, &Error{
+			Status: http.StatusUnauthorized, Code: "AUTH_REQUIRED",
+			Message: "multiple Authorization values",
+		}
+	}
 	session := ""
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
 		session = cookie.Value
@@ -102,15 +111,21 @@ func IdentityErrorMessage(err error) string {
 	return err.Error()
 }
 
-// WriteIdentityError writes the Forge error envelope for a failed resolution.
+// WriteIdentityError writes the flat server-go API error for a failed resolution.
 func WriteIdentityError(w http.ResponseWriter, err error) {
 	status, code := IdentityFailure(err)
-	message := IdentityErrorMessage(err)
+	writeFlatError(w, status, code, IdentityErrorMessage(err))
+}
+
+func writeFlatError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(
-		map[string]any{"error": map[string]any{"code": code, "message": message}},
-	)
+	_ = json.NewEncoder(w).Encode(apierr.Error{
+		Code:       code,
+		Message:    message,
+		StatusCode: status,
+		Status:     status,
+	})
 }
 
 func bearerCredential(header string) (string, bool) {

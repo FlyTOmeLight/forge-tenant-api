@@ -2,7 +2,6 @@ package tenantv1
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -34,10 +33,15 @@ type AuthorizationConfig struct {
 	// requires a project selection. An empty action validates tenant membership
 	// and project ownership only, without consulting project grants.
 	Action AccessAction
+
+	// TenantAction is the tenant permission this route requires. It requires a
+	// tenant selection without a project and cannot be combined with Action.
+	TenantAction AccessAction
 }
 
 // AuthorizationContext records the identity, validated scope and permission
-// checked for this request. Action is empty for identity-only or tenant routes.
+// checked for this request. Action records the checked project or tenant permission
+// and is empty when the route requires no permission check.
 type AuthorizationContext struct {
 	Principal *Principal
 	TenantID  *string
@@ -73,7 +77,10 @@ func Authorization(config AuthorizationConfig) func(http.Handler) http.Handler {
 
 func (config AuthorizationConfig) authorize(r *http.Request) (*AuthorizationContext, error) {
 	if config.Client == nil || config.Client.transport == nil || config.Scope == nil ||
-		(config.Action != "" && config.Action != AccessRead && config.Action != AccessWrite && config.Action != AccessManage) {
+		(config.Action != "" && config.Action != AccessRead && config.Action != AccessWrite && config.Action != AccessManage) ||
+		(config.TenantAction != "" && config.TenantAction != AccessRead && config.TenantAction != AccessWrite && config.TenantAction != AccessManage) ||
+		(config.Action != "" && config.TenantAction != "") ||
+		(config.TenantAction != "" && !config.RequireTenant) {
 		return nil, errors.New("invalid authorization middleware configuration")
 	}
 	urlScope, err := config.Scope(r)
@@ -103,6 +110,13 @@ func (config AuthorizationConfig) authorize(r *http.Request) (*AuthorizationCont
 			Message: "required scope is missing",
 		}
 	}
+	if config.TenantAction != "" && scope.ProjectID != nil {
+		return nil, &Error{
+			Status:  http.StatusBadRequest,
+			Code:    "INVALID_SCOPE",
+			Message: "project scope is not allowed",
+		}
+	}
 	proof, err := RequestProof(r, DefaultSessionCookie)
 	if err != nil {
 		return nil, err
@@ -126,7 +140,31 @@ func (config AuthorizationConfig) authorize(r *http.Request) (*AuthorizationCont
 	result.Principal = resolved.Principal
 	result.TenantID = &resolved.TenantID
 	result.ProjectID = resolved.ProjectID
-	if result.ProjectID == nil || config.Action == "" {
+	if result.ProjectID == nil {
+		if config.TenantAction == "" {
+			return result, nil
+		}
+		access, err := config.Client.CheckAccess(r.Context(), &CheckAccessRequest{
+			UserID: result.Principal.ID, TenantID: *result.TenantID,
+			ProjectID: "", Action: config.TenantAction,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !access.Allowed {
+			return nil, &Error{
+				Status:  http.StatusForbidden,
+				Code:    "ACCESS_DENIED",
+				Message: "tenant permission denied",
+			}
+		}
+		if access.TenantID != *result.TenantID || access.ProjectID != "" {
+			return nil, errors.New("access response has invalid scope")
+		}
+		result.Action = config.TenantAction
+		return result, nil
+	}
+	if config.Action == "" {
 		return result, nil
 	}
 	access, err := config.Client.CheckAccess(r.Context(), &CheckAccessRequest{
@@ -182,16 +220,18 @@ func mergeScope(scope Scope, r *http.Request) (Scope, error) {
 	return scope, nil
 }
 
-func writeAuthorizationError(w http.ResponseWriter, err error) {
+func authorizationFailure(err error) (int, string, string) {
 	var detail *Error
 	if errors.As(err, &detail) &&
 		((detail.Status == http.StatusNotFound && detail.Code == "SCOPE_NOT_FOUND") ||
 			(detail.Status == http.StatusUnprocessableEntity && detail.Code == "INVALID_SCOPE")) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(detail.Status)
-		_ = json.NewEncoder(w).
-			Encode(map[string]any{"error": map[string]any{"code": detail.Code, "message": detail.Message}})
-		return
+		return detail.Status, detail.Code, detail.Message
 	}
-	WriteIdentityError(w, err)
+	status, code := IdentityFailure(err)
+	return status, code, IdentityErrorMessage(err)
+}
+
+func writeAuthorizationError(w http.ResponseWriter, err error) {
+	status, code, message := authorizationFailure(err)
+	writeFlatError(w, status, code, message)
 }

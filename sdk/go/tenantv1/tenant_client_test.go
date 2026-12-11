@@ -155,6 +155,37 @@ func TestFailures(t *testing.T) {
 	}
 }
 
+func TestTenantResponseSizeLimit(t *testing.T) {
+	const payload = `{"items":[]}`
+	for _, tc := range []struct {
+		name      string
+		size      int
+		wantError string
+	}{
+		{name: "at limit", size: maxTenantResponse},
+		{name: "over limit", size: maxTenantResponse + 1, wantError: fmt.Sprintf("tenant API response exceeds %d bytes", maxTenantResponse)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := payload + strings.Repeat(" ", tc.size-len(payload))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			_, err := newTestClient(t, server.URL).ListAccessEvents(t.Context(), &ListAccessEventsRequest{})
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.wantError {
+				t.Fatalf("ListAccessEvents error = %v, want %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestCancellationTimeoutAndConcurrency(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in ResolveIdentityRequest

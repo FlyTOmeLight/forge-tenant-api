@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gin-gonic/gin"
+	core "github.com/FlyTOmeLight/server-go/pkg"
 
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/apperror"
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/identity"
@@ -30,7 +30,7 @@ func TestIdentityCredentialSelectionAndCSRF(t *testing.T) {
 		{name: "cookie with empty bearer", method: "GET", session: "session", bearer: "Bearer", status: 400, code: "AMBIGUOUS_IDENTITY_PROOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := gin.New()
+			engine := core.NewEngine()
 			Install(engine)
 			engine.Use(Identity(
 				func(_ context.Context, session string) (identity.User, string, error) {
@@ -56,7 +56,7 @@ func TestIdentityCredentialSelectionAndCSRF(t *testing.T) {
 				"https://forge.test",
 			))
 			reached := false
-			engine.Any("/resource", func(c *gin.Context) {
+			engine.Any("/resource", func(c *core.Context) {
 				reached = true
 				c.JSON(200, User(c))
 			})

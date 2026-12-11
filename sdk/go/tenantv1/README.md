@@ -57,6 +57,8 @@ func canWrite(ctx context.Context, endpoint, serviceAPIKey, userID, tenantID, pr
 
 上游发送身份用 server-go `internalsdk`：打开 `EnableImpersonate`，`Wrap(client, inboundCtx)` 把当前 `KeyUserID`、`KeyTenantID`、`KeyProjectID` 写到 `x-impersonate-target-*`。
 
+内部服务鉴权通过后，透传身份必须同时提供租户和用户 ID，项目 ID 可选。仅带 `x-impersonate-target-project-id` 且缺少租户与用户身份的请求会返回 HTTP 403。
+
 ## 中间件一览与注册顺序
 
 同一路由只选一种身份来源。下面按注册顺序列出；靠前的先执行。
@@ -155,6 +157,7 @@ routes.GET("/me", tenantv1.MiddlewareIdentity(client), func(c *core.Context) {
 - `Scope` 提取 URL 参数。`TenantID`、`ProjectID` 为 `*string`：`nil` 表示未提供，空字符串或首尾空白表示非法，返回 400，不能降级为无范围请求。标准 `net/http` 必须提供此回调；没有路径参数的路由可以返回空 `Scope`，范围只来自请求头。
 - `RequireTenant: true` 用于必须带租户的路由。仅验证身份的路由返回 `Scope{}`。
 - `Action: tenantv1.AccessRead / AccessWrite / AccessManage` 用于需要项目操作权限的路由，只要求存在项目范围。缺少项目返回 400。
+- `TenantAction: tenantv1.AccessRead / AccessWrite / AccessManage` 用于租户级路由，必须同时设置 `RequireTenant: true`，且不能与 `Action` 同时使用。普通成员只有租户级 `read`；租户级 `write` 和 `manage` 仅允许租户管理员。
 - `Action` 为空时，项目范围只验证租户成员资格和项目归属，不调用 `CheckAccess`。适用于业务对象不受项目 grants 管辖的路由；`AuthorizationContext.Action` 保持空值。
 - 提供了项目却没有租户返回 400 `SCOPE_REQUIRED`，`Action` 非法、Client 未初始化、标准适配器缺 `Scope` 回调返回脱敏的 503 并阻断 handler。
 
@@ -173,11 +176,27 @@ mux.Handle("GET /tenants/{tid}/projects/{pid}/documents/{id}",
     })(http.HandlerFunc(getDocument)))
 ```
 
-没有范围时中间件调用 `ResolveIdentity`；有租户时只调用 `ResolveScope` 取得身份并验证租户成员资格，项目范围还验证项目属于该租户。配置了 `Action` 的项目路由随后调用 `CheckAccess`，只有 `Allowed=true` 且响应范围一致才放行。不会重复调用 `ResolveIdentity`，也不按 HTTP 方法推断项目权限。`ResolveScope` 不负责项目权限，不能单独替代 `CheckAccess`。
+租户级路由使用独立的 `TenantAction`，并拒绝带项目范围的请求：
+
+```go
+tenantScope := func(r *http.Request) (tenantv1.Scope, error) {
+    tid := r.PathValue("tid")
+    return tenantv1.Scope{TenantID: &tid}, nil
+}
+mux.Handle("GET /tenants/{tid}/bookings",
+    tenantv1.Authorization(tenantv1.AuthorizationConfig{
+        Client:       client,
+        Scope:        tenantScope,
+        RequireTenant: true,
+        TenantAction: tenantv1.AccessRead,
+    })(http.HandlerFunc(listTenantBookings)))
+```
+
+没有范围时中间件调用 `ResolveIdentity`；有租户时只调用 `ResolveScope` 取得身份并验证租户成员资格，项目范围还验证项目属于该租户。配置了 `Action` 的项目路由或 `TenantAction` 的租户路由随后调用 `CheckAccess`，只有 `Allowed=true` 且响应范围一致才放行。不会重复调用 `ResolveIdentity`，也不按 HTTP 方法推断权限。`ResolveScope` 不负责项目或租户业务权限，不能单独替代 `CheckAccess`。
 
 Cookie 和 Bearer 使用同一凭据提取规则；Cookie 转发原始 method、Origin 和 CSRF。用户 ID 只取已验证 Principal。`x-forge-tenant-id`、`x-forge-project-id` 是待验证的范围选择，`ResolveScope` 通过后才发布；用 `Authorization` 的路由不接受 `x-forge-user-id` 作为身份来源，该头只由受信网关路径的 `MiddlewareTrustedIdentity` 采纳。query 参数不作为范围来源。未找到作用域保留 `404 SCOPE_NOT_FOUND`，无权限返回 403；服务调用失败、服务 key 被拒绝和响应身份／范围不一致返回脱敏的 503。任何失败均不进入业务 handler。
 
-`MiddlewareAuthorization(tenantv1.AuthorizationConfig)` 通过 `middleware.HTTPAuthorization` 接入标准 `Authorization` 逻辑：默认从 Gin 路由读取 `:tid`、`:pid`（`Params.Get`，区分“未提供”与空字符串），并同样读取范围请求头。也可自定义 `Scope` 回调。成功后写入 `constants.KeyUserID`，范围校验通过时写入 `KeyTenantID`、`KeyProjectID`；`AuthorizationFromContext` 仍可从 `c.Request.Context()` 读取 `Principal` 与 `Action`。
+`MiddlewareAuthorization(tenantv1.AuthorizationConfig)` 复用标准授权逻辑：默认从 Gin 路由读取 `:tid`、`:pid`（`Params.Get`，区分“未提供”与空字符串），并同样读取范围请求头。也可自定义 `Scope` 回调。成功后写入 `constants.KeyUserID`，范围校验通过时写入 `KeyTenantID`、`KeyProjectID`；`AuthorizationFromContext` 仍可从 `c.Request.Context()` 读取 `Principal` 与 `Action`。鉴权或范围校验失败时直接通过 `server-go/errors`（`serrors.AbortWithError`）输出扁平 `apierr.Error`（`{"code","message","requestId","statusCode"}`），与业务接口错误格式保持一致，下游服务无需再做二次包装。
 
 ```go
 routes.GET("/tenants/:tid/projects/:pid/documents/:id",
@@ -222,4 +241,4 @@ HTTP 失败返回 `*tenantv1.Error`，通过 `errors.As` 读取 `Status`、`Code
 
 身份须来自已验证会话或任务责任链。`CheckAccess` 的 `Allowed=false` 是一次成功查询得到的拒绝结果；接口不可达也应拒绝敏感操作。消费撤权事件时，调用方在成功处理后持久化最后一条事件 ID，SDK 不自动翻页、确认事件或停止执行器。
 
-SDK 随本仓库根模块交付，没有独立 go.mod。依赖 `github.com/FlyTOmeLight/server-go` v0.13.0 及以上（`MiddlewareInternalPropagation` 需要其中的 `auth.InternalPropagatedIdentity`）。
+SDK 随本仓库根模块交付，当前依赖 `github.com/FlyTOmeLight/server-go` v0.19.1。`MiddlewareInternalPropagation` 复用框架的 `auth.InternalPropagatedIdentity`。

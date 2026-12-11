@@ -73,10 +73,19 @@ func TestIdentityMiddlewarePrincipal(t *testing.T) {
 func TestIdentityMiddlewareFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, session, authorization, tenantBody, wantCode, wantMessage string
+		secondAuthorization                                             string
 		tenantStatus, wantStatus                                        int
 		closeTenant, noTenantCall                                       bool
 	}{
 		{name: "missing credentials", wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "missing session cookie or bearer API key", noTenantCall: true},
+		{
+			name: "multiple authorization headers", authorization: "Bearer user-api-key", secondAuthorization: "Bearer other-key",
+			wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "multiple Authorization values", noTenantCall: true,
+		},
+		{
+			name: "multiple authorization headers with cookie", session: "cookie", authorization: "Bearer user-api-key", secondAuthorization: "Bearer other-key",
+			wantStatus: http.StatusUnauthorized, wantCode: "AUTH_REQUIRED", wantMessage: "multiple Authorization values", noTenantCall: true,
+		},
 		{
 			name: "ambiguous credentials", session: "cookie", authorization: "Bearer user-api-key",
 			wantStatus: http.StatusBadRequest, wantCode: "AMBIGUOUS_IDENTITY_PROOF",
@@ -161,6 +170,9 @@ func TestIdentityMiddlewareFailures(t *testing.T) {
 			if tc.authorization != "" {
 				request.Header.Set("Authorization", tc.authorization)
 			}
+			if tc.secondAuthorization != "" {
+				request.Header.Add("Authorization", tc.secondAuthorization)
+			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			assertIdentityError(t, response, tc.wantStatus, tc.wantCode, tc.wantMessage)
@@ -185,23 +197,21 @@ func assertIdentityError(
 		t.Errorf("unexpected status: %d", response.Code)
 	}
 	var body struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Error.Code != wantCode {
-		t.Errorf("unexpected error code: %s", body.Error.Code)
+	if body.Code != wantCode {
+		t.Errorf("unexpected error code: %s", body.Code)
 	}
-	if wantMessage != "" && body.Error.Message != wantMessage {
-		t.Errorf("unexpected error message: %q", body.Error.Message)
+	if wantMessage != "" && body.Message != wantMessage {
+		t.Errorf("unexpected error message: %q", body.Message)
 	}
 	if wantCode == "IDENTITY_UNAVAILABLE" {
-		if strings.Contains(body.Error.Message, "tenant API:") || strings.Contains(body.Error.Message, "boom") {
-			t.Errorf("leaked internal error in message: %q", body.Error.Message)
+		if strings.Contains(body.Message, "tenant API:") || strings.Contains(body.Message, "boom") {
+			t.Errorf("leaked internal error in message: %q", body.Message)
 		}
 	}
 }

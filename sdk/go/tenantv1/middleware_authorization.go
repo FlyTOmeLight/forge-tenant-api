@@ -1,10 +1,11 @@
 package tenantv1
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/FlyTOmeLight/server-go/constants"
-	"github.com/FlyTOmeLight/server-go/middleware"
+	serrors "github.com/FlyTOmeLight/server-go/errors"
 	core "github.com/FlyTOmeLight/server-go/pkg"
 )
 
@@ -33,7 +34,7 @@ func PublishAuthorizationContext(c *core.Context, r *http.Request) {
 // later handlers. The scope combines the route's tid and pid path parameters with
 // the x-forge-tenant-id and x-forge-project-id headers; a dimension present in
 // both must agree. Without a Scope callback it reads the tid and pid path
-// parameters.
+// parameters. Failures abort through server-go/errors with flat API error JSON.
 func MiddlewareAuthorization(config AuthorizationConfig) core.HandlerFunc {
 	return func(c *core.Context) {
 		requestConfig := config
@@ -49,29 +50,36 @@ func MiddlewareAuthorization(config AuthorizationConfig) core.HandlerFunc {
 				return scope, nil
 			}
 		}
-		middleware.HTTPAuthorization(
-			Authorization(requestConfig),
-			PublishAuthorizationContext,
-		)(c)
+		result, err := requestConfig.authorize(c.Request)
+		if err != nil {
+			status, code, message := authorizationFailure(err)
+			serrors.AbortWithError(c, serrors.NewError(status, code, message))
+			return
+		}
+		ctx := WithPrincipal(c.Request.Context(), result.Principal)
+		ctx = context.WithValue(ctx, authorizationKey{}, result)
+		c.Request = c.Request.WithContext(ctx)
+		PublishAuthorizationContext(c, c.Request)
+		c.Next()
 	}
 }
 
 // MiddlewareIdentity resolves the caller through forge-tenant and publishes the principal
 // on both Gin keys and the request context. It is the Gin form of Identity; both share
-// RequestProof and the error mapping, so cookie, bearer and failure behaviour match.
+// RequestProof and the error mapping, and failures abort through server-go/errors.
 func MiddlewareIdentity(client *Client) core.HandlerFunc {
-	handler := Identity(client)
 	return func(c *core.Context) {
-		done := false
-		handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			done = true
-			principal, _ := PrincipalFromContext(r.Context())
-			c.Request = r
-			c.Set(constants.KeyUserID, principal.ID)
-			c.Next()
-		})).ServeHTTP(c.Writer, c.Request)
-		if !done {
-			c.Abort()
+		proof, err := RequestProof(c.Request, DefaultSessionCookie)
+		if err == nil {
+			var principal *Principal
+			if principal, err = client.ResolveIdentity(c.Request.Context(), proof); err == nil {
+				c.Request = c.Request.WithContext(WithPrincipal(c.Request.Context(), principal))
+				c.Set(constants.KeyUserID, principal.ID)
+				c.Next()
+				return
+			}
 		}
+		status, code := IdentityFailure(err)
+		serrors.AbortWithError(c, serrors.NewError(status, code, IdentityErrorMessage(err)))
 	}
 }

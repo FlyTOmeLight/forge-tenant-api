@@ -6,6 +6,7 @@ import (
 
 	"github.com/FlyTOmeLight/server-go/app"
 	"github.com/FlyTOmeLight/server-go/db"
+	_ "github.com/FlyTOmeLight/server-go/db/postgres"
 	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/FlyTOmeLight/forge-tenant-api/internal/client"
@@ -44,7 +45,10 @@ func Build(ctx context.Context, runtime *app.Runtime, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return runtime.AddService(api)
+	if err := runtime.AddService(api); err != nil {
+		return err
+	}
+	return runtime.RegisterHealthCheck("postgres", api.CheckPostgres)
 }
 
 func newCasdoor(c config.Config, transport *http.Client) *client.Casdoor {

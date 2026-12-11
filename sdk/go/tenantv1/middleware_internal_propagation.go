@@ -26,15 +26,9 @@ type ServiceAuthConfig struct {
 }
 
 func (config ServiceAuthConfig) authenticate(c *core.Context) (string, error) {
-	if config.Authenticate == nil {
-		return "", &Error{
-			Status:  http.StatusUnauthorized,
-			Code:    "SERVICE_AUTH_REQUIRED",
-			Message: "missing service credential",
-		}
-	}
 	token, hasBearer := bearerCredential(c.GetHeader("Authorization"))
-	if !hasBearer || token == "" {
+	if config.Authenticate == nil || len(c.Request.Header.Values("Authorization")) > 1 || !hasBearer ||
+		token == "" {
 		return "", &Error{
 			Status:  http.StatusUnauthorized,
 			Code:    "SERVICE_AUTH_REQUIRED",
@@ -62,10 +56,10 @@ func (config ServiceAuthConfig) authenticate(c *core.Context) (string, error) {
 func abortServiceAuth(c *core.Context, err error) {
 	var detail *Error
 	if errors.As(err, &detail) && detail.Status == http.StatusUnauthorized {
-		serrors.Abort(c, http.StatusUnauthorized, "Unauthorized", "unknown internal service key")
+		serrors.Abort(c, http.StatusUnauthorized, "SERVICE_AUTH_REQUIRED", "unknown internal service key")
 		return
 	}
-	serrors.Abort(c, http.StatusServiceUnavailable, "ServiceUnavailable", identityUnavailableMessage)
+	serrors.Abort(c, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", identityUnavailableMessage)
 }
 
 // MiddlewareServiceAuth authenticates an internal caller by its service API key

@@ -92,7 +92,9 @@ GitLab 需将授权端点指向上述 Forge 登录页，并启用 `autoSignInWit
 
 - `POST /internal/v1/identity/resolve`：服务身份调用，提交原始用户请求的证明并返回解析出的用户主体。`{"type":"session","session":..,"method":..,"origin":..,"csrf":..}` 校验 Cookie 会话，写方法必须通过 Origin / CSRF 检查；`{"type":"api_key","api_key":"ftk_..."}` 校验用户 Bearer API key。响应为 `{"id","name","email","operator"}`，不接受调用方自报 user_id；同时提交两种证明返回 `400 AMBIGUOUS_IDENTITY_PROOF`。
 - `POST /internal/v1/projects/resolve`：服务身份调用，按 tenant_id 与 project_id 返回 GitLab 项目 ID 和路径，不返回凭据。
-- 项目成员与角色、`/internal/v1/access/check` 和持久化撤权事件仍由租户 API 维护。
+- `POST /internal/v1/access/check`：服务身份调用，接受 `user_id`、`tenant_id`、`project_id` 和 `action`（`read` / `write` / `manage`）。`project_id` 为空字符串表示租户级授权；有值时检查指定项目的 grants。持久化撤权事件仍由租户 API 维护。
+
+租户级授权按 active 租户的成员资格判定：任意 active 成员获得 `read`，active 租户管理员额外获得 `write` 和 `manage`，返回的 `project_id` 为空字符串。租户不存在返回 `TENANT_NOT_FOUND`，租户停用返回 `TENANT_INACTIVE`，非成员返回 `NO_MEMBERSHIP`，`invited`、`removed` 成员或停用用户返回 `MEMBER_INACTIVE`。项目级检查仍返回 `NO_GRANT` 表示没有可用 grant。
 
 ## 角色与多团队授权
 
@@ -122,13 +124,13 @@ GitLab 需将授权端点指向上述 Forge 登录页，并启用 `autoSignInWit
 
 ## server-go HTTP 接入
 
-Controller 使用原生 Gin，公开写操作绑定明确的请求结构；未知字段或错误字段类型返回 400。业务 Service 的写方法独立执行权限检查、事务、持久化幂等和审计 / outbox。
+Controller 使用 server-go 的 HTTP 类型，公开写操作绑定明确的请求结构；未知字段或错误字段类型返回 400。业务 Service 的写方法独立执行权限检查、事务、持久化幂等和审计 / outbox。
 
 业务路径、Cookie / CSRF、幂等键、租户版本、响应字段和 `{error:{code,message}}` 错误格式保持现有契约。公开业务路由接受两种身份之一：`forge_session` Cookie 或用户 Bearer API key（`Authorization: Bearer ftk_...`）；同时提交两种返回 400，不静默回退。Cookie 写请求仍校验 Origin 与 `X-CSRF-Token`，API key 请求不做浏览器 CSRF 检查。内部接口要求 `Authorization: Bearer <服务 API key>`（由 `forge service-credential issue` 签发，每个服务一把）；只传裸 token、传用户 API key 或未知 key 都返回 401 `SERVICE_AUTH_REQUIRED`。JSON 参数通过框架严格绑定，拒绝连续文档和结构化请求中的未知字段；请求体上限仍为 64 KiB。写操作保留原始请求字节用于幂等摘要。
 
 框架为请求生成或传递 `Request-ID`，记录方法、路由、状态与耗时。Recovery 在响应提交前返回 JSON 错误；提交后停止处理，不追加第二段错误响应。租户 API 提供 `sdk/go/tenantv1` Go SDK，覆盖身份解析、作用域解析、工作区、项目解析、权限检查与撤权事件；撤权事件仍通过 JSON 游标轮询读取，没有 SSE。
 
-`GET /healthz` 为进程探针，`GET /readyz` 为 PostgreSQL 就绪检查；数据库不可用时后者返回 503。`GET /ping` 和 `GET /version` 由 server-go 提供。
+`GET /readyz` 是 Helm 使用的就绪探针。HTTPHost 就绪且 PostgreSQL 可用时返回 200，响应包含 `checks.postgres: "ok"`。数据库连接关闭时返回 503，响应包含 `checks.postgres: "failed"`。HTTPHost 启动前及停机摘流时返回 503，此时 `checks` 为空。`GET /healthz` 只检查宿主状态。`GET /ping` 和 `GET /version` 由 server-go 提供。
 
 ## Go SDK
 
