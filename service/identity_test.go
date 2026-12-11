@@ -546,9 +546,14 @@ func TestDownstreamMiddlewareResolvesIdentity(t *testing.T) {
 				t.Fatalf("response %d: %s", w.Code, w.Body.String())
 			}
 			if tc.code != "" {
-				var failure Object
-				if json.Unmarshal(w.Body.Bytes(), &failure) != nil || code(t, failure) != tc.code {
-					t.Fatalf("error code mismatch: %s", w.Body.String())
+				var failure struct {
+					Code       string `json:"code"`
+					StatusCode int    `json:"statusCode"`
+				}
+				if json.Unmarshal(w.Body.Bytes(), &failure) != nil ||
+					failure.Code != tc.code ||
+					failure.StatusCode != tc.want {
+					t.Fatalf("flat error mismatch: %s", w.Body.String())
 				}
 				if reached {
 					t.Fatal("rejected request reached the downstream handler")
