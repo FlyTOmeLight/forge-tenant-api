@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/FlyTOmeLight/server-go/apierr"
 )
 
 // DefaultSessionCookie is the browser session cookie forge-tenant issues.
@@ -109,15 +111,21 @@ func IdentityErrorMessage(err error) string {
 	return err.Error()
 }
 
-// WriteIdentityError writes the Forge error envelope for a failed resolution.
+// WriteIdentityError writes the flat server-go API error for a failed resolution.
 func WriteIdentityError(w http.ResponseWriter, err error) {
 	status, code := IdentityFailure(err)
-	message := IdentityErrorMessage(err)
+	writeFlatError(w, status, code, IdentityErrorMessage(err))
+}
+
+func writeFlatError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(
-		map[string]any{"error": map[string]any{"code": code, "message": message}},
-	)
+	_ = json.NewEncoder(w).Encode(apierr.Error{
+		Code:       code,
+		Message:    message,
+		StatusCode: status,
+		Status:     status,
+	})
 }
 
 func bearerCredential(header string) (string, bool) {
